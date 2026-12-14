@@ -6,7 +6,7 @@
 # <do not edit above this line>
 #
 # This Makefile is for use by the ENVO Release Manager (currently cjm)
-# Also used for unit tests executed by travis
+# Also used for the checks GitHub Actions runs, see .github/workflows/qc.yml
 #
 # See README-editors.md for more details on release process
 # To make a release, type 'make release' in this directory
@@ -34,7 +34,7 @@ SPARQLDIR =                 sparql
 REPORT_FAIL_ON =            NONE
 OBO_FORMAT_OPTIONS =        
 ###SPARQL_VALIDATION_CHECKS =  equivalent-classes trailing-whitespace owldef-self-reference xref-syntax nolabels
-SPARQL_VALIDATION_CHECKS =  equivalent-classes trailing-whitespace owldef-self-reference nolabels
+SPARQL_VALIDATION_CHECKS =  equivalent-classes trailing-whitespace owldef-self-reference nolabels boolean-property-value
 SPARQL_EXPORTS =            basic-report class-count-by-prefix edges xrefs obsoletes synonyms
 ODK_VERSION =               "Unknown"
 
@@ -59,12 +59,9 @@ test: all_modules all_imports envo.owl all_reports validate-dl-profile
 # a more limited set of tests that can be run using github actions
 continuous_integration_test: test_python all_reports envo.owl validate-dl-profile
 
-# deprecated alias
-travis_test: continuous_integration_test
-
 full_test: test envo.check-obo subsets/EnvO-Lite-GSC.check-obo
 
-# temp test for travis
+# prints the Python version in the CI log
 test_python:
 	python3 --version
 
@@ -77,7 +74,6 @@ validate-dl-profile: $(PRE_SRC)
 	$(ROBOT) validate-profile --profile DL -i $(TMPDIR)/validate.ofn
 
 test: validate-dl-profile
-travis_test: validate-dl-profile
 
 ## -- main targets --
 ##
@@ -96,6 +92,7 @@ release: all copy-release
 
 # stages release in top level folder
 copy-release:
+	rm -rf $(RELEASEDIR)/imports
 	cp -pr catalog-v001.xml envo.obo envo.owl envo.json envo-base.owl subsets mappings imports $(RELEASEDIR)
 
 base: envo-base.owl
@@ -155,7 +152,7 @@ $(ONT).json: $(ONT)-full.owl
 # by default we use ELK to perform a reason-relax-reduce chain
 # after that we annotate the ontology with the release versionInfo
 
-OTHER_SRC = robot_templates/nmdc_env_context_subset_membership.owl
+OTHER_SRC =
 
 
 $(ONTOLOGYTERMS): $(SRC) $(OTHER_SRC)
@@ -368,19 +365,11 @@ mirror/%.owl: mirror/%-local.owl
 	$(OWLTOOLS) $< --remove-annotation-assertions -l --remove-dangling-annotations --make-subset-by-properties -f $(KEEPRELS)  -o $@
 .PRECIOUS: mirror/%.owl
 
-mirror/agro.owl: envo-edit.owl
-	$(OWLTOOLS) $(OBO)/agro.owl $(REMOVE_SELF_REF) --remove-annotation-assertions -l -s -d --remove-axiom-annotations --remove-dangling-annotations --make-subset-by-properties -f $(KEEPRELS) --set-ontology-id $(OBO)/agro.owl -o $@
-.PRECIOUS: mirror/%.owl
-
-mirror/sdgio.owl: envo-edit.owl
-	$(OWLTOOLS) http://purl.unep.org/sdg/sdgio.owl $(REMOVE_SELF_REF)  --remove-annotation-assertions -l -s -d --remove-axiom-annotations --remove-dangling-annotations --make-subset-by-properties -f $(KEEPRELS) --set-ontology-id http://purl.unep.org/sdg/sdgio.owl -o $@
-.PRECIOUS: mirror/%.owl
-
 mirror/obi.owl: envo-edit.owl
 	$(OWLTOOLS) $(OBO)/obi.owl --remove-classes-in-idspace GO --remove-classes-in-idspace ENVO --remove-classes-in-idspace CHEBI --remove-classes-in-idspace UBERON --remove-annotation-assertions -l -s -d --remove-axiom-annotations --remove-dangling-annotations --make-subset-by-properties -f $(KEEPRELS) --set-ontology-id $(OBO)/obi.owl -o $@
 .PRECIOUS: mirror/%.owl
 
-CHEBI_MIRROR=https://raw.githubusercontent.com/obophenotype/chebi_obo_slim/main/chebi_slim.owl
+CHEBI_MIRROR=http://purl.obolibrary.org/obo/upheno/chebi_slim.owl
 # chebi.owl is large. Using OBO Chebi Slim instead (https://github.com/obophenotype/chebi_obo_slim)
 mirror/chebi-local.owl: 
 	wget --no-check-certificate $(CHEBI_MIRROR) -O $@ && touch $@
@@ -449,10 +438,6 @@ mirror/iao.owl: envo-edit.owl
 	$(OWLTOOLS) $(OBO)/iao.owl --remove-annotation-assertions -l -s -d --remove-axiom-annotations --remove-dangling-annotations --make-subset-by-properties -f $(KEEPRELS) --set-ontology-id $(OBO)/iao.owl -o $@
 .PRECIOUS: mirror/%.owl
 
-mirror/omp.owl: envo-edit.owl
-	$(OWLTOOLS) $(OBO)/omp.owl --remove-annotation-assertions -l -s -d --remove-axiom-annotations --remove-dangling-annotations --make-subset-by-properties -f $(KEEPRELS) --set-ontology-id $(OBO)/omp.owl -o $@
-.PRECIOUS: mirror/%.owl
-
 mirror/pato.owl: envo-edit.owl
 	$(OWLTOOLS) $(OBO)/pato.owl --remove-annotation-assertions -l -s -d --remove-axiom-annotations --remove-dangling-annotations --make-subset-by-properties -f $(KEEPRELS) --set-ontology-id $(OBO)/pato.owl -o $@
 .PRECIOUS: mirror/%.owl
@@ -468,11 +453,18 @@ ASSETS = \
   $(REPORT_FILES) \
   $(SUBSET_FILES)
 
-all_assets: $(ASSETS)
+.PHONY: all_assets
+all_assets: $(ASSETS) check_rdfxml_assets
 
 show_assets:
 	echo $(ASSETS)
 	du -sh $(ASSETS)
+
+check_rdfxml_%: %
+	@check-rdfxml  $<
+
+.PHONY: check_rdfxml_assets
+check_rdfxml_assets: $(foreach product,$(MAIN_PRODUCTS),check_rdfxml_$(product).owl)
 
 # ----------------------------------------
 # STYLE CHECKS
@@ -532,6 +524,15 @@ SPARQL_VALIDATION_QUERIES = $(foreach V,$(SPARQL_VALIDATION_CHECKS),$(SPARQLDIR)
 sparql_test: $(SRC)
 	$(ROBOT) verify  --catalog catalog-v001.xml -i $< --queries $(SPARQL_VALIDATION_QUERIES) -O reports/
 
+# ENVO IDs must never be lost: fails if a term labelled in ENVO's own sources
+# at ID_CHECK_BASE (src/envo of another checkout, e.g. the PR base) has no
+# label here. Run in CI on every pull request.
+ID_CHECK_BASE ?=
+.PHONY: check-lost-ids
+check-lost-ids:
+	@test -n "$(ID_CHECK_BASE)" || (echo "Set ID_CHECK_BASE to the src/envo directory of the base revision" && exit 1)
+	bash util/check-lost-ids.sh $(ID_CHECK_BASE) . $(PRE_SRC) $(ALL_MODS_OWL) $(OTHER_SRC)
+
 # ----------------------------------------
 # ROBOT report
 # ----------------------------------------
@@ -579,18 +580,6 @@ modules/%.obo: modules/%.owl
 modules/ebi_biomes.owl: modules/ebi_biomes.csv
 	$(ROBOT) template --template $< -i imports/ro_import.owl -o $@.tmp.owl && mv $@.tmp.owl $@
 
-.PHONY: nmdc-robot-clean nmdc-robot-all
-
-nmdc-robot-clean:
-	rm -rf robot_templates/nmdc_env_context_subset_membership.owl
-
-nmdc-robot-all: nmdc-robot-clean robot_templates/nmdc_env_context_subset_membership.owl
-
-robot_templates/nmdc_env_context_subset_membership.owl: robot_templates/nmdc_env_context_subset_membership.tsv
-	# this TSV will be built with `make env-triad-robot-all` in https://github.com/microbiomedata/submission-schema
-	# which currently requires the latest envo.owl even if it is pre-release
-	$(ROBOT) template --template $< -o $@.tmp.owl && mv $@.tmp.owl $@ # why not just output to $@ ?
-
 
 envo-edit.csv: envo-edit.owl
 	$(OWLTOOLS) $(USECAT) $< --merge-support-ontologies --export-table $@.tmp && cut -f1 $@.tmp | grep ENVO_ | perl -npe 's@https@http@' > $@
@@ -599,6 +588,14 @@ fill: envo-edit.csv
 	fill-col1-ids.pl --min 9000000 -m 10000000  $(ALL_MODS_CSV) $<
 
 # meta
+
+# Empty mirror/ and tmp/ so the next build fetches every mirror again, not only
+# the ones whose rules depend on envo-edit.owl. Run before a release.
+# mirror/.gitignore and mirror/README.md are tracked, so only *.owl is removed there.
+.PHONY: clean
+clean:
+	rm -f ./mirror/*.owl
+	rm -rf ./tmp/*
 
 #modules/%.tsv:
 #	blip-findall -i patterns/spec.obo  -consult pmaker.pro -r envo -r chebi -r pato pattern_$*/3 -no_pred -label -use_tabs > $@
