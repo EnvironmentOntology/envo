@@ -1,0 +1,15 @@
+# Subclass axioms ENVO asserts on a class from another ontology, with an ENVO
+# class as the superclass, e.g. FOODON:00002403 (food material) SubClassOf
+# ENVO:00010483 (environmental material). `robot remove --axioms external`
+# drops these from the base file, so the base rule merges them back in.
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+CONSTRUCT {
+  ?cls rdfs:subClassOf ?parent .
+}
+WHERE {
+  ?cls rdfs:subClassOf ?parent .
+  FILTER(isIRI(?cls) && isIRI(?parent))
+  FILTER(STRSTARTS(STR(?parent), "http://purl.obolibrary.org/obo/ENVO_"))
+  FILTER(!STRSTARTS(STR(?cls), "http://purl.obolibrary.org/obo/ENVO_"))
+}

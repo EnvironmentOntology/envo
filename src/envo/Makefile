@@ -160,13 +160,27 @@ $(ONTOLOGYTERMS): $(SRC) $(OTHER_SRC)
 	$(ROBOT) query --use-graphs true -f csv -i $< --query ../sparql/envo_terms.sparql $@
 
 
-# base: OTHER sources of interest, such as definitions owl
-$(ONT)-base.owl: $(SRC) $(OTHER_SRC)
-	$(ROBOT) remove --input $< --select imports --trim false \
-		merge $(patsubst %, -i %, $(OTHER_SRC)) \
-		annotate --annotation http://purl.org/dc/elements/1.1/type http://purl.obolibrary.org/obo/IAO_8000001 \
-		--ontology-iri $(ONTBASE)/$@ --version-iri $(ONTBASE)/releases/$(TODAY)/$@ -a owl:versionInfo $(TODAY) \
-		--output $@.tmp.owl && mv $@.tmp.owl $@
+# Subclass axioms ENVO asserts on other ontologies' classes (see the query).
+INJECTED_AXIOMS =           $(TMPDIR)/$(ONT)-injected-axioms.ttl
+
+$(INJECTED_AXIOMS): $(SRC)
+	mkdir -p $(TMPDIR)
+	$(ROBOT) remove --input $< --select imports \
+		query --query $(SPARQLDIR)/injected-subclass-axioms.sparql $@
+
+# base: A version of the ontology that does not include any externally imported axioms.
+# Imports are resolved through the catalog, so the import files are not prerequisites
+# (listing them would make every base build refresh the mirrors).
+$(ONT)-base.owl: $(SRC) $(INJECTED_AXIOMS) $(OTHER_SRC)
+	$(ROBOT) merge --input $< \
+		reason --reasoner ELK --equivalent-classes-allowed asserted-only --exclude-tautologies structural --annotate-inferred-axioms false \
+		relax \
+		reduce -r ELK \
+		remove --base-iri http://purl.obolibrary.org/obo/ENVO_ --base-iri http://purl.obolibrary.org/obo/envo# --axioms external --preserve-structure false --trim false \
+		merge --input $(INJECTED_AXIOMS) \
+		annotate --link-annotation http://purl.org/dc/elements/1.1/type http://purl.obolibrary.org/obo/IAO_8000001 \
+			--ontology-iri $(ONTBASE)/$@ --version-iri $(ONTBASE)/releases/$(TODAY)/$@ -a owl:versionInfo $(TODAY) \
+			--output $@.tmp.owl && mv $@.tmp.owl $@
 
 # Full: The full artefacts with imports merged, reasoned
 $(ONT)-full.owl: $(SRC) $(OTHER_SRC)
